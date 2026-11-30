@@ -92,12 +92,31 @@ lc_dumpsys_ap() {
     lc_tmo "${1:-${LHDC_DUMPSYS_TIMEOUT:-20}}" dumpsys media.audio_policy 2>/dev/null
 }
 
-# 我们的签名：bluetooth module + LHDC 同时出现
+# 我们的签名：bluetooth module + LHDC + a2dp output 同时出现
 lc_is_patched() {
     [ -f "$1" ] || return 1
     grep -q 'module name="bluetooth"' "$1" 2>/dev/null || return 1
     grep -q 'AUDIO_FORMAT_LHDC' "$1" 2>/dev/null || return 1
+    grep -q 'name="a2dp output"' "$1" 2>/dev/null || return 1
     return 0
+}
+
+# 是否可作为原厂基准备份：文件有效且尚未被本模块打过补丁（含注释签名才算本模块产物），
+# 或虽含 LHDC 但补丁器判定仍需修补（rc=0，即原厂半残的 LHDC 形态）。
+lc_is_our_patched() {
+    [ -f "$1" ] || return 1
+    grep -q 'AOSP Bluetooth A2DP HAL (' "$1" 2>/dev/null && return 0
+    if lc_is_patched "$1"; then
+        # 若没有注释签名（如就地补全已有 bluetooth module 的情形），用 awk 试跑：
+        # rc=2 表示已是完整目标形态；rc=0 表示它只是原厂半残形态，仍属于原厂文件！
+        if lc_pick_awk; then
+            $LHDC_AWK -f "$MODDIR/lib/patch_policy.awk" "$1" >/dev/null 2>&1
+            [ "$?" = 2 ] && return 0
+            return 1
+        fi
+        return 0
+    fi
+    return 1
 }
 
 lc_is_stock() {
@@ -105,7 +124,7 @@ lc_is_stock() {
     local sz
     sz=$(wc -c < "$1" 2>/dev/null)
     if [ -z "$sz" ] || [ "$sz" -lt 2000 ] 2>/dev/null; then return 1; fi
-    lc_is_patched "$1" && return 1
+    lc_is_our_patched "$1" && return 1
     grep -q '</modules>' "$1" 2>/dev/null || return 1
     return 0
 }
@@ -329,7 +348,7 @@ lc_raw_read() {
     fi
     umount "$mnt" 2>/dev/null
     [ -s "$dst" ] || return 1
-    lc_is_patched "$dst" && return 1     # 没绕开，作废
+    lc_is_our_patched "$dst" && return 1     # 没绕开，作废
     return 0
 }
 
@@ -424,11 +443,12 @@ lc_export_backup() {
 
 # ---------------------------------------------------------------- 打补丁
 # 返回 0 = 已打补丁；2 = 本来就是目标形态；1 = 失败
+# 可选 $3 = 原始策略文件所在目录（用于解析相对路径的 xi:include）
 lc_gen_patched() {
-    local golden="$1" out="$2" rc
+    local golden="$1" out="$2" bdir="${3:-}" rc
     lc_pick_awk || { lc_log "ERROR: 找不到可用的 awk（toybox awk / busybox awk 都没有）"; return 1; }
     mkdir -p "$(dirname "$out")" 2>/dev/null
-    $LHDC_AWK -f "$MODDIR/lib/patch_policy.awk" "$golden" > "$out.tmp" 2>"$LHDC_STATE/patch.err"
+    $LHDC_AWK -v BASEDIR="$bdir" -f "$MODDIR/lib/patch_policy.awk" "$golden" > "$out.tmp" 2>"$LHDC_STATE/patch.err"
     rc=$?
     if [ "$rc" = 2 ]; then
         # 本来就是目标形态：awk 已把原文打到 stdout，但我们改用原文件更稳妥
@@ -706,7 +726,7 @@ lc_apply_all() {
         lc_clear_ghost "$golden" >/dev/null 2>&1
 
         lc_ensure_golden "$dst" || { fail=$((fail + 1)); continue; }
-        lc_gen_patched "$golden" "$patched" || { fail=$((fail + 1)); continue; }
+        lc_gen_patched "$golden" "$patched" "$(dirname "$dst")" || { fail=$((fail + 1)); continue; }
         # 兜底工作副本从 golden 刷新。文件名带本次 apply 的唯一 tag，
         # 保证它不会是被幽灵挂载盖住的旧路径。
         cp -f "$golden" "$work" 2>/dev/null
@@ -817,7 +837,7 @@ lc_learn_active() {
         [ -n "$found" ] && break
     done
     if [ -z "$found" ]; then
-        found=$(logcat -d -b all 2>/dev/null | grep -oE '/(vendor|odm)/etc/audio/[a-zA-Z0-9_/]*audio_policy_configuration\.xml' | sort -u | head -1)
+        found=$(logcat -d -b all 2>/dev/null | grep -oE '/(vendor|odm)/etc/(audio/)?[a-zA-Z0-9_/]*audio_policy_configuration\.xml' | sort -u | head -1)
     fi
     [ -n "$found" ] || return 0
     [ -f "$found" ] || return 0

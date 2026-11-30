@@ -229,5 +229,71 @@ if [ "$rc" = 0 ] && [ ! -d "$D/module/state" ]; then
 else bad "应清掉残留 state/" "rc=$rc"; fi
 
 echo
+echo "=== patch_policy.awk 补丁器回归测试 ==="
+
+# ---- 13. 多 profile A2DP 端口 + 相对路径 xi:include + 自闭合标签展开 ----
+P13=$TMPROOT/p13.xml
+awk -f "$REPO/lib/patch_policy.awk" "$FIX/policy_multi_profile_include.xml" > "$P13" 2>/dev/null
+rc=$?
+prof_cnt=$(grep -c 'samplingRates="44100 48000 88200 96000"' "$P13" 2>/dev/null || true)
+bt_cnt=$(grep -c '<module name="bluetooth"' "$P13" 2>/dev/null || true)
+if [ "$rc" = 0 ] \
+   && [ "$prof_cnt" = 3 ] \
+   && [ "$bt_cnt" = 1 ] \
+   && ! grep -q 'samplingRates=""' "$P13" \
+   && ! grep -q '<xi:include' "$P13" \
+   && ! grep -qE '<(mixPorts|devicePorts|routes)[ \t]*/>' "$P13" \
+   && grep -q 'AUDIO_FORMAT_LHDC' "$P13" \
+   && grep -q 'name="a2dp output"' "$P13" \
+   && grep -q 'sink="BT A2DP Out" sources="a2dp output"' "$P13"; then
+    ok "多 profile + 相对路径 xi:include + 自闭合标签 → 采样率与段落全部正确生成"
+else
+    bad "多 profile + 相对路径 xi:include + 自闭合标签 → 输出不符合预期" "rc=$rc prof_cnt=$prof_cnt bt_cnt=$bt_cnt"
+fi
+
+# ---- 14. 再次处理上述生成结果应返回退出码 2（幂等）----
+awk -f "$REPO/lib/patch_policy.awk" "$P13" >/dev/null 2>&1
+rc2=$?
+if [ "$rc2" = 2 ]; then
+    ok "多 profile + xi:include 补丁结果再次处理 → 退出码 2（幂等）"
+else
+    bad "补丁结果再次处理应返回 2" "rc=$rc2"
+fi
+
+# ---- 15. 本文件内已有含自闭合标签的 bluetooth module → 原地展开不重复 ----
+P15_IN=$TMPROOT/p15_in.xml
+P15_OUT=$TMPROOT/p15_out.xml
+sed 's|<xi:include href="bluetooth_audio_policy_configuration.xml"/>|<module name="bluetooth" halVersion="2.0">\n            <mixPorts/>\n            <devicePorts/>\n            <routes/>\n        </module>|' \
+    "$FIX/policy_multi_profile_include.xml" > "$P15_IN"
+awk -f "$REPO/lib/patch_policy.awk" "$P15_IN" > "$P15_OUT" 2>/dev/null
+rc15=$?
+awk -f "$REPO/lib/patch_policy.awk" "$P15_OUT" >/dev/null 2>&1
+rc15_idem=$?
+if [ "$rc15" = 0 ] && [ "$rc15_idem" = 2 ] \
+   && ! grep -q 'samplingRates=""' "$P15_OUT" \
+   && ! grep -qE '<(mixPorts|devicePorts|routes)[ \t]*/>' "$P15_OUT" \
+   && [ "$(grep -c '<routes>' "$P15_OUT")" = 2 ]; then
+    ok "内联 bluetooth module 含自闭合段落 → 原地展开且再次处理幂等（rc=2）"
+else
+    bad "内联 bluetooth module 自闭合段落处理异常" "rc15=$rc15 rc15_idem=$rc15_idem"
+fi
+
+# ---- 16. 原厂半残 LHDC 策略（已有 bluetooth module 与 LHDC，但缺采样率/路由）不被 lc_is_stock 误杀 ----
+P16_HALF=$TMPROOT/p16_half.xml
+# 构造 >2000 字节的原厂半残配置：含 bluetooth module、a2dp output 和 AUDIO_FORMAT_LHDC，但 A2DP 端口仍在 primary 下
+{
+    sed 's|format="AUDIO_FORMAT_SBC"|format="AUDIO_FORMAT_SBC" encodedFormats="AUDIO_FORMAT_SBC AUDIO_FORMAT_LHDC"|' "$FIX/policy_stock_7.0.xml" \
+        | sed 's|</modules>|        <module name="bluetooth" halVersion="2.0"><mixPorts><mixPort name="a2dp output" role="source"/></mixPorts><devicePorts/><routes/></module>\n    </modules>|'
+    printf '<!-- padding %-900s -->\n' "x"
+} > "$P16_HALF"
+P16_DONE=$TMPROOT/p16_done.xml
+awk -f "$REPO/lib/patch_policy.awk" "$P16_HALF" > "$P16_DONE" 2>/dev/null
+if (MODDIR="$REPO"; . "$REPO/lib/common.sh"; lc_is_stock "$P16_HALF" && ! lc_is_stock "$P16_DONE" && lc_is_patched "$P16_DONE"); then
+    ok "原厂半残 LHDC 策略被 lc_is_stock 正确接纳，补丁完成后被识别为已补丁"
+else
+    bad "lc_is_stock 对原厂半残 LHDC 策略的判定异常"
+fi
+
+echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

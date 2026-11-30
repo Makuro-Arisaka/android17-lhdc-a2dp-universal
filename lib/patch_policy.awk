@@ -165,39 +165,42 @@ function addlhdc(t,    k, a, b, v, e, sep) {
     return substr(t, 1, a - 1) v sep "AUDIO_FORMAT_LHDC" substr(t, a + b - 1)
 }
 
-# 保留并去重已有采样率，再补齐 44100/48000/88200/96000，统一使用 RSEP。
-# 通过 seen 参数创建局部数组，不依赖非 POSIX 的 delete array。
-function normrate(t,    k, a, b, v, out, rest, sep, i, arr, n2, nt, targets, seen, res, tok) {
-    sep = (RSEP != "" ? RSEP : ",")
+# 归一化单个 samplingRates 属性值：保留并去重已有采样率，再补齐
+# 44100/48000/88200/96000，统一使用 sep。
+# 独立成函数以便每次调用都拥有全新的局部 seen 数组，避免同一 devicePort 下
+# 多个 <profile> 共享 seen 导致第 2 个起采样率被清空（不依赖非 POSIX 的 delete array）。
+function normrate_one(v, sep,    i, arr, n2, nt, targets, seen, res, tok) {
     # 目标集合：AOSP 蓝牙 HAL 的标准采样率（顺序即输出顺序）
     nt = split("44100 48000 88200 96000", targets, " ")
+    # 按词元处理可同时覆盖空列表、重复项和混用分隔符的输入。
+    res = ""
+    n2 = split(v, arr, "[, \t]+")
+    for (i = 1; i <= n2; i++) {
+        tok = arr[i]
+        if (tok == "" || (tok in seen)) continue
+        seen[tok] = 1
+        res = (res == "" ? tok : res sep tok)
+    }
+    for (i = 1; i <= nt; i++) {
+        tok = targets[i]
+        if (tok in seen) continue
+        seen[tok] = 1
+        # 44100 是最低采样率，AOSP 习惯放首位；其余按标准顺序追加到尾部
+        if (i == 1 && res != "") res = tok sep res
+        else res = (res == "" ? tok : res sep tok)
+    }
+    return res
+}
+
+function normrate(t,    k, a, b, v, out, rest, sep) {
+    sep = (RSEP != "" ? RSEP : ",")
     out = ""
     rest = t
     while ((k = index(rest, "samplingRates=\"")) > 0) {
         a = k + length("samplingRates=\"")
         b = index(substr(rest, a), "\"")
         if (b == 0) break
-        v = substr(rest, a, b - 1)
-
-        # 按词元处理可同时覆盖空列表、重复项和混用分隔符的输入。
-        res = ""
-        n2 = split(v, arr, "[, \t]+")
-        for (i = 1; i <= n2; i++) {
-            tok = arr[i]
-            if (tok == "" || (tok in seen)) continue
-            seen[tok] = 1
-            res = (res == "" ? tok : res sep tok)
-        }
-        for (i = 1; i <= nt; i++) {
-            tok = targets[i]
-            if (tok in seen) continue
-            seen[tok] = 1
-            # 44100 是最低采样率，AOSP 习惯放首位；其余按标准顺序追加到尾部
-            if (i == 1 && res != "") res = tok sep res
-            else res = (res == "" ? tok : res sep tok)
-        }
-        v = res
-
+        v = normrate_one(substr(rest, a, b - 1), sep)
         out = out substr(rest, 1, a - 1) v
         rest = substr(rest, a + b - 1)
     }
@@ -266,6 +269,46 @@ function modbody(t, name,    p, i, pp, e, st, se, be) {
     }
 }
 
+# 取路径所在目录（无斜杠时返回空串）
+function dirname_of(path,    i, last) {
+    last = 0
+    for (i = 1; i <= length(path); i++) {
+        if (substr(path, i, 1) == "/") last = i
+    }
+    if (last == 0) return ""
+    if (last == 1) return "/"
+    return substr(path, 1, last - 1)
+}
+
+# 读取整个文件到字符串；文件不存在或为空时返回 ""
+function slurp_file(path,    txt, ln) {
+    if (path == "") return ""
+    txt = ""
+    while ((getline ln < path) > 0) txt = txt ln "\n"
+    close(path)
+    return txt
+}
+
+# 在片段 seg 中查找自闭合的 <secName/>（或 <secName />）。
+# 命中时把起止偏移写入 sc_s / sc_e（相对于 seg，1-based，end-exclusive）并返回 1。
+function find_selfclose_sec(seg, secName,    pos, i, p, ch, e) {
+    sc_s = 0; sc_e = 0
+    pos = 1
+    while ((i = index(substr(seg, pos), "<" secName)) > 0) {
+        p = pos + i - 1
+        ch = substr(seg, p + length(secName) + 1, 1)
+        if (ch == "/" || ch == " " || ch == "\t" || ch == ">") {
+            e = tagend(seg, p)
+            if (e > 0 && substr(seg, e - 1, 1) == "/") {
+                sc_s = p; sc_e = e + 1
+                return 1
+            }
+        }
+        pos = p + length(secName) + 1
+    }
+    return 0
+}
+
 # 把 txt 插到 t 中 closeTag 之前，并接管该标签前那一段纯缩进，使排版干净
 function insert_before_close(t, closeTag, txt,    k, j, ch) {
     k = index(t, closeTag)
@@ -281,9 +324,23 @@ function insert_before_close(t, closeTag, txt,    k, j, ch) {
     return substr(t, 1, j) txt "\n" substr(t, j + 1)
 }
 
+# 向 module 正文 hb 中注入条目 txt（属于 secName 段，如 mixPorts / devicePorts / routes）。
+# 依次尝试：1) 插在 </secName> 前；2) 展开自闭合 <secName/>；3) 在末尾新建整段。
+function inject_into_body(hb, secName, txt, mi,    q) {
+    q = insert_before_close(hb, "</" secName ">", txt)
+    if (q != "") return q
+    if (find_selfclose_sec(hb, secName)) {
+        return substr(hb, 1, sc_s - 1) \
+               "<" secName ">\n" txt "\n" mi "</" secName ">" \
+               substr(hb, sc_e)
+    }
+    return hb "\n" mi "<" secName ">\n" txt "\n" mi "</" secName ">"
+}
+
 # 扫描本文件的 xi:include，找出第一个定义了 module name="bluetooth" 的文件。
+# 支持绝对路径与相对路径（依次尝试 BASEDIR / 输入文件所在目录 / 常见音频配置目录）。
 # 命中时设置全局：bthref / inchtxt / xipos / xiend
-function find_bt_include(    pos, i, p, e, st, href, txt, ln) {
+function find_bt_include(    pos, i, p, e, st, href, txt, nc, k, cands, d) {
     bthref = ""; inchtxt = ""; xipos = 0; xiend = 0
     pos = 1
     while (1) {
@@ -294,13 +351,25 @@ function find_bt_include(    pos, i, p, e, st, href, txt, ln) {
         if (e < 0) return 0
         st = substr(s, p, tagend(s, p) - p + 1)
         href = attr(st, "href")
-        if (href != "" && substr(href, 1, 1) == "/") {
-            txt = ""
-            while ((getline ln < href) > 0) txt = txt ln "\n"
-            close(href)
-            if (txt != "" && index(txt, "name=\"bluetooth\"") > 0) {
-                bthref = href; inchtxt = txt; xipos = p; xiend = e
-                return 1
+        if (href != "") {
+            nc = 0
+            if (substr(href, 1, 1) == "/") {
+                cands[++nc] = href
+            } else {
+                if (BASEDIR != "") cands[++nc] = BASEDIR "/" href
+                if (INDIR != "" && INDIR != BASEDIR) cands[++nc] = INDIR "/" href
+                cands[++nc] = "/vendor/etc/audio/" href
+                cands[++nc] = "/odm/etc/audio/" href
+                cands[++nc] = "/vendor/odm/etc/audio/" href
+                cands[++nc] = "/vendor/etc/" href
+                cands[++nc] = "/odm/etc/" href
+            }
+            for (k = 1; k <= nc; k++) {
+                txt = slurp_file(cands[k])
+                if (txt != "" && index(txt, "name=\"bluetooth\"") > 0) {
+                    bthref = href; inchtxt = txt; xipos = p; xiend = e
+                    return 1
+                }
             }
         }
         pos = e
@@ -308,6 +377,10 @@ function find_bt_include(    pos, i, p, e, st, href, txt, ln) {
 }
 
 # ------------------------------------------------------------------ 主流程
+
+NR == 1 && INDIR == "" && FILENAME != "" && FILENAME != "-" {
+    INDIR = dirname_of(FILENAME)
+}
 
 { buf = buf $0 "\n" }
 
@@ -512,10 +585,37 @@ END {
 
         okd = 0; okr = 0; okm = 0
         if (havemix) okm = 1
-        # 没有待插入内容时保持原有段落不变。
-        if (np != "" && cdp > 0) { if (insbefore(bs + cdp - 1, np, mi)) okd = 1 } else if (np == "") okd = 1
-        if (nrt != "" && cdr > 0) { if (insbefore(bs + cdr - 1, nrt, mi)) okr = 1 } else if (nrt == "") okr = 1
-        if (!havemix) { if (cmp > 0) { if (insbefore(bs + cmp - 1, MIXPORT, mi)) okm = 1 } }
+        # 没有待插入内容时保持原有段落不变；若原有段落为自闭合标签（如 <routes/>），直接原地展开。
+        if (np == "") {
+            okd = 1
+        } else if (cdp > 0 && insbefore(bs + cdp - 1, np, mi)) {
+            okd = 1
+        } else if (find_selfclose_sec(bseg, "devicePorts")) {
+            ne++
+            es[ne] = bs + sc_s - 1; ee[ne] = bs + sc_e - 1
+            ex[ne] = "<devicePorts>\n" np "\n" mi "</devicePorts>"
+            okd = 1
+        }
+        if (nrt == "") {
+            okr = 1
+        } else if (cdr > 0 && insbefore(bs + cdr - 1, nrt, mi)) {
+            okr = 1
+        } else if (find_selfclose_sec(bseg, "routes")) {
+            ne++
+            es[ne] = bs + sc_s - 1; ee[ne] = bs + sc_e - 1
+            ex[ne] = "<routes>\n" nrt "\n" mi "</routes>"
+            okr = 1
+        }
+        if (!havemix) {
+            if (cmp > 0 && insbefore(bs + cmp - 1, MIXPORT, mi)) {
+                okm = 1
+            } else if (find_selfclose_sec(bseg, "mixPorts")) {
+                ne++
+                es[ne] = bs + sc_s - 1; ee[ne] = bs + sc_e - 1
+                ex[ne] = "<mixPorts>\n" MIXPORT "\n" mi "</mixPorts>"
+                okm = 1
+            }
+        }
 
         if (!okd || !okr || !okm) {
             print "WARN: existing bluetooth module structure unexpected; appending missing sections" > "/dev/stderr"
@@ -537,23 +637,17 @@ END {
 
         # 已有 a2dp output 时不重复创建。
         if (index(hb, "name=\"a2dp output\"") == 0) {
-            q = insert_before_close(hb, "</mixPorts>", MIXPORT)
-            if (q != "") hb = q
-            else hb = hb "\n" mi "<mixPorts>\n" MIXPORT "\n" mi "</mixPorts>"
+            hb = inject_into_body(hb, "mixPorts", MIXPORT, mi)
         }
 
         # np / nrt 为空表示「要搬的端口在目标模块里都已存在」（去重后无剩余），
         # 此时不该插入空段落。
         if (np != "") {
-            q = insert_before_close(hb, "</devicePorts>", np)
-            if (q != "") hb = q
-            else hb = hb "\n" mi "<devicePorts>\n" np "\n" mi "</devicePorts>"
+            hb = inject_into_body(hb, "devicePorts", np, mi)
         }
 
         if (nrt != "") {
-            q = insert_before_close(hb, "</routes>", nrt)
-            if (q != "") hb = q
-            else hb = hb "\n" mi "<routes>\n" nrt "\n" mi "</routes>"
+            hb = inject_into_body(hb, "routes", nrt, mi)
         }
 
         # 删掉那个 xi:include，避免运行时出现两个同名 module

@@ -1,6 +1,5 @@
 #!/system/bin/sh
 # ============================================================================
-# install_check.sh — 安装期适用范围检查（只被 customize.sh 使用）
 # install_check.sh — 安装期适用范围检查（被 customize.sh source）
 # ----------------------------------------------------------------------------
 # 硬性要求（任一不满足 → abort）：awk、SDK >= MIN_SDK、audio.bluetooth.default.so、

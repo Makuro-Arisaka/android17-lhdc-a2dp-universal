@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 被主策略通过相对路径 xi:include 引入的 bluetooth module，含自闭合空段落。 -->
+<module name="bluetooth" halVersion="2.0">
+    <mixPorts/>
+    <devicePorts/>
+    <routes/>
+</module>

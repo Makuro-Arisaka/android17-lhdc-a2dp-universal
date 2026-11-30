@@ -3,7 +3,7 @@
 适用于 Android 17 的 Magisk / KernelSU / APatch 模块，用于修复
 **耳机已协商 LHDC，但 A2DP 音频完全无声**的问题。
 
-本模块由 `DeepSeek-V4.1-Flash(编写代码)` 与 `Kimi-K3.1-Pro(编写文档)` 制作。
+本模块由 `DeepSeek-V4.1-Flash(编写代码)`、`Kimi-K3.1-Pro(编写文档)` 与 `Gemini 4 Argon(代码审查与修复)` 制作。
 
 > [English documentation](README.en.md)
 

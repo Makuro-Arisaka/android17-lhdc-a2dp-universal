@@ -1,3 +1,13 @@
+## 更新内容
+
+- **修复多 profile 采样率被清空**：将单条 `samplingRates` 归一化拆分为独立函数 `normrate_one`，避免同一 A2DP `devicePort` 下存在多个 `<profile>` 时共享 `seen` 数组导致后续 profile 的采样率被清空。
+- **支持相对路径 `xi:include`**：补丁器现可结合原始策略文件所在目录（`BASEDIR` / `INDIR`）及常见音频配置目录定位非 `/` 开头的相对路径 `xi:include` 蓝牙模块配置并正确合并。
+- **支持展开自闭合空段落**：合并或修补 `bluetooth` module 时，遇到 `<mixPorts/>`、`<devicePorts/>`、`<routes/>` 等自闭合标签可原地展开，避免追加生成重复同名节点。
+- **修复原厂半残 LHDC 策略误判**：新增 `lc_is_our_patched` 区分已完成补丁与原厂残缺的 LHDC 策略，防止 `lc_is_stock` / `lc_raw_read` 将仍需修补的原厂文件误判为已补丁而跳过备份；同时扩充 `lc_learn_active` 的 `logcat` 匹配以兼容顶层 `/vendor/etc/` 策略路径。
+- **新增回归测试**：补充多 profile、相对路径 `xi:include`、自闭合段落与半残策略的测试夹具及断言。
+
+---
+
 {{DESC}}
 
 ---

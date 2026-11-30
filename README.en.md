@@ -3,7 +3,7 @@
 A Magisk / KernelSU / APatch module for Android 17 that fixes the case where
 **headphones negotiate LHDC, but A2DP audio remains completely silent**.
 
-This module was made by `DeepSeek-V4.1-Flash (writing code)` and `Kimi-K3.1-Pro (writing documentation)`.
+This module was made by `DeepSeek-V4.1-Flash (writing code)`, `Kimi-K3.1-Pro (writing documentation)` and `Gemini 4 Argon (code auditing and fixes)`.
 
 > [中文文档](README.md)
 
